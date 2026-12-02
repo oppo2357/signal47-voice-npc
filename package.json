@@ -1,0 +1,14 @@
+{
+  "name": "signal47-voice-npc",
+  "version": "1.0.0",
+  "type": "module",
+  "license": "MIT",
+  "description": "Signal 47: Orbital Airlock — Voice-First Interactive Sci-Fi Mystery NPC built on Twilio ConversationRelay with Barge-In Reactivity, DTMF Ship Control Panel, Psychological State Machine & 3 Endings",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test tests/signal47.test.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

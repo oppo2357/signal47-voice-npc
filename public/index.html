@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Signal 47: Orbital Airlock — Twilio ConversationRelay Voice-First NPC</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="scanline-overlay" aria-hidden="true"></div>
+    <header class="topbar">
+      <div class="brand">
+        <span class="beacon-dot" id="conn-dot"></span>
+        <div>
+          <h1>SIGNAL 47 <span class="subtitle">// ORBITAL AIRLOCK NPC</span></h1>
+          <p class="tagline">
+            Twilio ConversationRelay (<code>wss://</code>) · Barge-In Affect · Physical DTMF Ship Panel · 3 Endings
+          </p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <label class="toggle-pill" title="Speak Mara's responses aloud via Web Speech API">
+          <input type="checkbox" id="tts-toggle" checked />
+          <span>Voice Audio</span>
+        </label>
+        <button id="btn-start-call" class="btn btn-primary">Connect Relay Call</button>
+        <button id="btn-reset-call" class="btn btn-ghost">New Mission</button>
+      </div>
+    </header>
+
+    <main class="cockpit-grid">
+      <!-- LEFT: LIVE ORBITAL SCHEMATIC + TELEMETRY + MARA AFFECT -->
+      <section class="panel schematic-panel">
+        <div class="panel-header">
+          <h2>ORBITAL RELAY 47 // TELEMETRY</h2>
+          <span class="badge badge-warn" id="call-sid-badge">STANDBY</span>
+        </div>
+
+        <div class="schematic-wrap">
+          <svg
+            id="station-svg"
+            viewBox="0 0 460 220"
+            role="img"
+            aria-label="Orbital Relay 47 Live Ship Schematic"
+          >
+            <defs>
+              <radialGradient id="reactorGlow" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stop-color="#ef4444" stop-opacity="0.7" id="reactor-stop-0" />
+                <stop offset="100%" stop-color="#ef4444" stop-opacity="0" />
+              </radialGradient>
+            </defs>
+            <!-- Starfield grid -->
+            <line x1="0" y1="110" x2="460" y2="110" stroke="#162235" stroke-dasharray="4 6" />
+            <line x1="230" y1="0" x2="230" y2="220" stroke="#162235" stroke-dasharray="4 6" />
+
+            <!-- Solar wings -->
+            <rect x="24" y="28" width="90" height="32" rx="4" fill="#0d1726" stroke="#2a4365" stroke-width="1.5" />
+            <rect x="24" y="160" width="90" height="32" rx="4" fill="#0d1726" stroke="#2a4365" stroke-width="1.5" />
+            <rect x="346" y="28" width="90" height="32" rx="4" fill="#0d1726" stroke="#2a4365" stroke-width="1.5" />
+            <rect x="346" y="160" width="90" height="32" rx="4" fill="#0d1726" stroke="#2a4365" stroke-width="1.5" />
+            <line x1="69" y1="60" x2="69" y2="160" stroke="#334e70" stroke-width="3" />
+            <line x1="391" y1="60" x2="391" y2="160" stroke="#334e70" stroke-width="3" />
+
+            <!-- Main hull spine -->
+            <rect x="65" y="92" width="330" height="36" rx="10" fill="#101b2e" stroke="#47668a" stroke-width="2" />
+
+            <!-- Reactor Core (Module 1) -->
+            <circle cx="155" cy="110" r="36" fill="url(#reactorGlow)" />
+            <circle id="svg-reactor" cx="155" cy="110" r="20" fill="#2a1216" stroke="#ef4444" stroke-width="2.5" />
+            <text x="155" y="114" text-anchor="middle" fill="#fecaca" font-size="9" font-family="JetBrains Mono">CORE</text>
+            <!-- Coolant Loop Pipes -->
+            <path
+              id="svg-coolant"
+              d="M 110 82 L 155 82 L 155 90 M 155 130 L 155 138 L 200 138"
+              fill="none"
+              stroke="#475569"
+              stroke-width="3.5"
+              stroke-linecap="round"
+            />
+
+            <!-- Central Command / Blackbox (Module 4) -->
+            <rect id="svg-blackbox" x="208" y="84" width="44" height="52" rx="6" fill="#0f1c30" stroke="#f59e0b" stroke-width="2" />
+            <text x="230" y="107" text-anchor="middle" fill="#fde68a" font-size="8.5" font-family="JetBrains Mono">VAULT</text>
+            <text id="svg-vault-state" x="230" y="121" text-anchor="middle" fill="#f59e0b" font-size="8" font-family="JetBrains Mono">LOCKED</text>
+
+            <!-- Airlock B (Module 2) -->
+            <rect id="svg-airlock" x="280" y="86" width="52" height="48" rx="6" fill="#231217" stroke="#ef4444" stroke-width="2.2" />
+            <text x="306" y="107" text-anchor="middle" fill="#fecaca" font-size="8.5" font-family="JetBrains Mono">AIRLOCK</text>
+            <text id="svg-airlock-state" x="306" y="121" text-anchor="middle" fill="#f87171" font-size="8" font-family="JetBrains Mono">BREACH</text>
+
+            <!-- Beacon Antenna (Module 3) -->
+            <line x1="230" y1="84" x2="230" y2="44" stroke="#64748b" stroke-width="2.5" />
+            <circle id="svg-beacon" cx="230" cy="40" r="6" fill="#475569" stroke="#94a3b8" stroke-width="1.5" />
+            <circle id="svg-beacon-wave" cx="230" cy="40" r="18" fill="none" stroke="#38bdf8" stroke-width="1.5" opacity="0.15" />
+
+            <!-- Thrusters (Module 9) -->
+            <polygon id="svg-thruster-top" points="358,86 374,74 374,86" fill="#475569" />
+            <polygon id="svg-thruster-bot" points="358,134 374,146 374,134" fill="#475569" />
+            <text x="382" y="113" fill="#94a3b8" font-size="8" font-family="JetBrains Mono">DOCK</text>
+          </svg>
+        </div>
+
+        <div class="gauges-grid">
+          <div class="gauge-card">
+            <div class="gauge-label">OXYGEN RESERVE</div>
+            <div class="gauge-value" id="val-o2">38%</div>
+            <div class="bar-track"><div class="bar-fill bar-danger" id="bar-o2" style="width: 38%"></div></div>
+          </div>
+          <div class="gauge-card">
+            <div class="gauge-label">REACTOR TEMP</div>
+            <div class="gauge-value" id="val-temp">865 K</div>
+            <div class="bar-track"><div class="bar-fill bar-warn" id="bar-temp" style="width: 72%"></div></div>
+          </div>
+          <div class="gauge-card">
+            <div class="gauge-label">HULL INTEGRITY</div>
+            <div class="gauge-value" id="val-hull">62%</div>
+            <div class="bar-track"><div class="bar-fill bar-cyan" id="bar-hull" style="width: 62%"></div></div>
+          </div>
+          <div class="gauge-card">
+            <div class="gauge-label">MARA TRUST</div>
+            <div class="gauge-value" id="val-trust">48 / 100</div>
+            <div class="bar-track"><div class="bar-fill bar-ok" id="bar-trust" style="width: 48%"></div></div>
+          </div>
+        </div>
+
+        <div class="npc-affect-bar">
+          <div>
+            <span class="meta-label">STRESS:</span>
+            <span class="badge badge-danger" id="val-stress">CRITICAL</span>
+          </div>
+          <div>
+            <span class="meta-label">AFFECT:</span>
+            <span class="badge badge-cyan" id="val-emotion">GUARDED</span>
+          </div>
+          <div>
+            <span class="meta-label">SIGNAL:</span>
+            <span class="mono" id="val-signal">-78 dBm</span>
+          </div>
+          <div>
+            <span class="meta-label">BARGE-INS:</span>
+            <span class="mono" id="val-interrupts">0</span>
+          </div>
+        </div>
+
+        <div class="waveform-box">
+          <div class="waveform-header">
+            <span>VOICE RELAY CARRIER // COMMANDER MARA VANCE</span>
+            <span class="mono" id="voice-state-label">IDLE</span>
+          </div>
+          <canvas id="wave-canvas" width="440" height="46"></canvas>
+        </div>
+
+        <div class="clues-box">
+          <div class="section-mini-title">DISCOVERED EVIDENCE &amp; CLUES</div>
+          <ul id="clues-list" class="clues-list">
+            <li class="clue-empty">No anomalies logged yet. Talk to Mara or operate the ship breakers.</li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- CENTER: VOICE-FIRST TRANSCRIPT + MIC / BARGE-IN CONTROLS -->
+      <section class="panel comms-panel">
+        <div class="panel-header">
+          <h2>LIVE VOICE CHANNEL // CONVERSATIONRELAY</h2>
+          <button id="btn-barge-in" class="btn btn-danger btn-sm" title="Send Twilio interrupt frame mid-speech">
+            ⚡ Barge-In Interrupt
+          </button>
+        </div>
+
+        <div id="transcript-feed" class="transcript-feed" aria-live="polite">
+          <div class="msg msg-system">
+            Click <strong>Connect Relay Call</strong> to open a real WebSocket session to
+            <code>/ws/conversation-relay</code> and hail Commander Mara Vance.
+          </div>
+        </div>
+
+        <div class="quick-prompts">
+          <button class="chip" data-prompt="Mara, I'm here — breathe with me. Give me a full status report!">
+            “Breathe, status report”
+          </button>
+          <button class="chip" data-prompt="Wait — what actually caused the breach? Check the blackbox!">
+            “Check sabotage blackbox”
+          </button>
+          <button class="chip" data-prompt="All systems green — Helios-9 is cleared to dock and extract!">
+            “Clear Helios-9 extraction”
+          </button>
+          <button class="chip" data-prompt="Transmit the encrypted Valve B-7 sabotage evidence to Fleet Oversight!">
+            “Transmit sabotage evidence”
+          </button>
+        </div>
+
+        <form id="voice-form" class="voice-input-row">
+          <button type="button" id="btn-mic" class="btn btn-mic" title="Push-to-Talk via Web Speech API">
+            🎙️ Speak
+          </button>
+          <input
+            type="text"
+            id="prompt-input"
+            placeholder="Speak or type as Ground Flight Control (sends Twilio prompt frame)..."
+            autocomplete="off"
+          />
+          <button type="submit" class="btn btn-primary">Transmit</button>
+        </form>
+
+        <details class="wire-details">
+          <summary>Twilio ConversationRelay Wire Inspector (Live JSON Frames &amp; TwiML)</summary>
+          <div class="wire-meta">
+            <span>Webhook: <code id="webhook-url-text">POST /twiml/inbound</code></span>
+            <span>WebSocket: <code id="ws-url-text">wss://.../ws/conversation-relay</code></span>
+          </div>
+          <pre id="wire-log" class="wire-log">// Waiting for ConversationRelay frames...</pre>
+        </details>
+      </section>
+
+      <!-- RIGHT: PHYSICAL DTMF SHIP CONTROL PANEL -->
+      <section class="panel keypad-panel">
+        <div class="panel-header">
+          <h2>DTMF SHIP BREAKER PANEL</h2>
+          <span class="mono small-note">PHONE KEYPAD</span>
+        </div>
+        <p class="keypad-intro">
+          Press any key on a real phone call — or click below — to transmit a Twilio
+          <code>{"type":"dtmf"}</code> tone directly to Relay 47’s physical breakers.
+        </p>
+
+        <div class="keypad-grid" id="dtmf-keypad">
+          <button class="key-btn" data-digit="1" id="key-1">
+            <span class="key-num">1</span><span class="key-sub">COOLANT</span>
+          </button>
+          <button class="key-btn" data-digit="2" id="key-2">
+            <span class="key-num">2</span><span class="key-sub">AIRLOCK</span>
+          </button>
+          <button class="key-btn" data-digit="3" id="key-3">
+            <span class="key-num">3</span><span class="key-sub">BEACON</span>
+          </button>
+          <button class="key-btn" data-digit="4" id="key-4">
+            <span class="key-num">4</span><span class="key-sub">BLACKBOX</span>
+          </button>
+          <button class="key-btn" data-digit="5"><span class="key-num">5</span><span class="key-sub">AUX</span></button>
+          <button class="key-btn" data-digit="6"><span class="key-num">6</span><span class="key-sub">AUX</span></button>
+          <button class="key-btn" data-digit="7"><span class="key-num">7</span><span class="key-sub">CIPHER</span></button>
+          <button class="key-btn" data-digit="8"><span class="key-num">8</span><span class="key-sub">AUX</span></button>
+          <button class="key-btn" data-digit="9" id="key-9">
+            <span class="key-num">9</span><span class="key-sub">THRUSTER</span>
+          </button>
+          <button class="key-btn" data-digit="*"><span class="key-num">*</span><span class="key-sub">TONE</span></button>
+          <button class="key-btn" data-digit="0"><span class="key-num">0</span><span class="key-sub">STATUS</span></button>
+          <button class="key-btn" data-digit="#"><span class="key-num">#</span><span class="key-sub">ACK</span></button>
+        </div>
+
+        <div class="breaker-status-list">
+          <div class="section-mini-title">PHYSICAL BUS TELEMETRY</div>
+          <div class="breaker-row"><span>[1] Coolant Loop</span><span id="st-coolant" class="st-off">OFFLINE</span></div>
+          <div class="breaker-row"><span>[2] Airlock B Seal</span><span id="st-airlock" class="st-off">BREACHED</span></div>
+          <div class="breaker-row"><span>[3] Helios-9 Beacon</span><span id="st-beacon" class="st-off">WEAK</span></div>
+          <div class="breaker-row"><span>[4] Blackbox Vault</span><span id="st-blackbox" class="st-off">ENCRYPTED</span></div>
+          <div class="breaker-row"><span>[9] Attitude Thrusters</span><span id="st-thrusters" class="st-off">DRIFTING</span></div>
+        </div>
+
+        <div class="ending-guide">
+          <div class="section-mini-title">3 INTERACTIVE ENDINGS</div>
+          <p><strong>A. Rescue Extraction:</strong> Stabilize <code>1</code>, <code>2</code>, <code>3</code>, <code>9</code> &amp; clear Helios-9 docking.</p>
+          <p><strong>B. Sabotage Exposed:</strong> Earn trust or dial cipher <code>7-4-9</code> to decrypt Blackbox &amp; transmit evidence.</p>
+          <p><strong>C. Signal Lost:</strong> Let O₂ drop to 0% or reactor breach hull.</p>
+        </div>
+      </section>
+    </main>
+
+    <!-- MISSION DEBRIEF OVERLAY -->
+    <div id="ending-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="ending-title">
+      <div class="modal-card">
+        <div class="modal-kicker">TWILIO CONVERSATIONRELAY :: END FRAME + HANDOFF DATA</div>
+        <h2 id="ending-title">MISSION COMPLETE</h2>
+        <p id="ending-subtitle"></p>
+        <div class="debrief-grid">
+          <div><span class="meta-label">VERIFICATION HASH</span><div class="mono" id="debrief-hash">—</div></div>
+          <div><span class="meta-label">OXYGEN / TRUST</span><div class="mono" id="debrief-stats">—</div></div>
+        </div>
+        <pre id="debrief-json" class="wire-log"></pre>
+        <div class="modal-actions">
+          <button id="btn-close-modal" class="btn btn-ghost">Inspect Cockpit</button>
+          <button id="btn-replay-modal" class="btn btn-primary">Play Another Ending</button>
+        </div>
+      </div>
+    </div>
+
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>
