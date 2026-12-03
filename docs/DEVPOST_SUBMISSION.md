@@ -5,6 +5,7 @@
 - **Project Name:** Signal 47: Orbital Airlock
 - **Tagline:** A real-time Twilio ConversationRelay sci-fi thriller NPC where your voice & phone keypad control a dying orbital station—with barge-in affect and 3 endings.
 - **Live Demo URL:** `https://signal47-voice-npc-262249810904.us-central1.run.app`
+- **Public YouTube Demo URL:** `https://www.youtube.com/watch?v=gU_Nj0f2v-4`
 - **GitHub Repository:** `https://github.com/oppo2357/signal47-voice-npc`
 - **Built With:** `twilio`, `conversationrelay`, `node.js`, `websockets`, `google-cloud-run`, `javascript`, `svg`, `web-audio-api`, `web-speech-api`
 

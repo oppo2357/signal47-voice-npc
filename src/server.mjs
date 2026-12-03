@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import {
   buildConversationRelayTwiml,
+  escapeXml,
   verifyTwilioSignature,
 } from './twilio-crypto.mjs';
 import {
@@ -54,18 +55,49 @@ async function readRequestBody(req) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+function maskCallerId(raw) {
+  const s = String(raw || '');
+  if (!/\d{5,}/.test(s)) return s;
+  return s.replace(/\d(?=\d{4})/g, '*');
+}
+
+function sanitizeSessionForBroadcast(session) {
+  if (!session) return null;
+  return {
+    ...session,
+    from: maskCallerId(session.from),
+    transcript: Array.isArray(session.transcript) ? session.transcript.slice(-25) : [],
+  };
+}
+
 export function createSignal47Server(options = {}) {
   const authToken = options.twilioAuthToken ?? process.env.TWILIO_AUTH_TOKEN ?? '';
-  const voice = options.voice ?? process.env.CONVERSATION_RELAY_VOICE ?? 'Google.en-US-Journey-F';
+  const voice = options.voice ?? process.env.CONVERSATION_RELAY_VOICE ?? 'en-US-Journey-F';
+  const ttsProvider = options.ttsProvider ?? process.env.CONVERSATION_RELAY_TTS_PROVIDER ?? 'Google';
 
   const sessions = new Map();
   const cockpitClients = new Set();
 
+  // Periodic TTL sweep to prevent unbounded session Map growth on Cloud Run
+  const gcTimer = setInterval(() => {
+    const cutoff = Date.now() - 15 * 60 * 1000;
+    for (const [k, s] of sessions.entries()) {
+      if (Date.parse(s.updatedAt || '') < cutoff) {
+        sessions.delete(k);
+      }
+    }
+  }, 60_000);
+  gcTimer.unref?.();
+
   function broadcastCockpit(eventType, payload) {
+    const safePayload = { ...payload };
+    if (safePayload.session) {
+      safePayload.session = sanitizeSessionForBroadcast(safePayload.session);
+    }
     const frame = JSON.stringify({
       type: eventType,
       at: new Date().toISOString(),
-      ...payload,
+      ...safePayload,
     });
     for (const client of cockpitClients) {
       if (client.readyState === 1) {
@@ -77,7 +109,8 @@ export function createSignal47Server(options = {}) {
   function snapshotSessions() {
     return Array.from(sessions.values())
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      .slice(0, 12);
+      .slice(0, 12)
+      .map(sanitizeSessionForBroadcast);
   }
 
   const server = http.createServer(async (req, res) => {
@@ -141,8 +174,10 @@ export function createSignal47Server(options = {}) {
         const twiml = buildConversationRelayTwiml({
           wsUrl,
           welcomeGreeting: WELCOME_GREETING,
+          ttsProvider,
           voice,
           language: 'en-US',
+          actionUrl: `${httpBase}/twiml/handoff`,
         });
 
         res.writeHead(200, {
@@ -153,10 +188,38 @@ export function createSignal47Server(options = {}) {
         return;
       }
 
+      if (req.method === 'POST' && pathname === '/twiml/handoff') {
+        const rawBody = await readRequestBody(req);
+        const params = Object.fromEntries(new URLSearchParams(rawBody));
+        const { httpBase } = getPublicBaseUrls(req);
+        const verification = verifyTwilioSignature({
+          authToken,
+          signature: req.headers['x-twilio-signature'],
+          url: `${httpBase}${pathname}${urlObj.search}`,
+          params,
+        });
+        if (!verification.valid) {
+          res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: 'Invalid Twilio signature' }));
+          return;
+        }
+        let handoff = {};
+        try {
+          handoff = JSON.parse(params.HandoffData || '{}');
+        } catch {}
+        const endingLabel = escapeXml(handoff.ending || 'MISSION_COMPLETE');
+        const digest = escapeXml(String(handoff.missionHash || '').slice(0, 12));
+        res.writeHead(200, { 'Content-Type': 'text/xml; charset=utf-8' });
+        res.end(
+          `<?xml version="1.0" encoding="UTF-8"?>\n<Response><Say>Orbital Relay 47 debrief logged. Ending: ${endingLabel}. Verification digest ${digest}. Thank you for playing Signal 47.</Say></Response>`
+        );
+        return;
+      }
+
       if (req.method === 'GET') {
         const cleanPath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
         const resolved = path.resolve(PUBLIC_DIR, cleanPath);
-        if (!resolved.startsWith(PUBLIC_DIR)) {
+        if (resolved !== PUBLIC_DIR && !resolved.startsWith(PUBLIC_DIR + path.sep)) {
           res.writeHead(403);
           res.end('Forbidden');
           return;
@@ -182,8 +245,8 @@ export function createSignal47Server(options = {}) {
     }
   });
 
-  const relayWss = new WebSocketServer({ noServer: true });
-  const cockpitWss = new WebSocketServer({ noServer: true });
+  const relayWss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+  const cockpitWss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
 
   server.on('upgrade', (req, socket, head) => {
     const urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
@@ -210,24 +273,29 @@ export function createSignal47Server(options = {}) {
       })
     );
     ws.on('close', () => cockpitClients.delete(ws));
+    ws.on('error', () => cockpitClients.delete(ws));
   });
 
   relayWss.on('connection', (ws) => {
     let activeSession = null;
+    let messageChain = Promise.resolve();
+    let generation = 0;
 
-    function emitSpeechAndMaybeEnd(result) {
+    function emitSpeechAndMaybeEnd(result, myGen) {
+      if (myGen !== generation) return;
       if (result.text) {
         const frames = chunkSpeechForRelay(result.text);
         for (const frame of frames) {
+          if (myGen !== generation) return;
           if (ws.readyState === 1) {
-            ws.send(JSON.stringify(frame));
+            ws.send(JSON.stringify(result.shouldEnd ? { ...frame, interruptible: false } : frame));
           }
         }
       }
       broadcastCockpit('session_update', {
         session: activeSession,
         lastSpeech: result.text || '',
-        ending: result.shouldEnd ? activeSession.ending : null,
+        ending: result.shouldEnd ? activeSession?.ending ?? null : null,
       });
       if (result.shouldEnd && ws.readyState === 1) {
         ws.send(
@@ -239,7 +307,7 @@ export function createSignal47Server(options = {}) {
       }
     }
 
-    ws.on('message', async (raw) => {
+    async function handleRelayFrame(raw) {
       let msg;
       try {
         msg = JSON.parse(raw.toString('utf8'));
@@ -270,6 +338,7 @@ export function createSignal47Server(options = {}) {
       });
 
       if (msg.type === 'interrupt') {
+        generation += 1;
         handleInterrupt(activeSession, msg);
         broadcastCockpit('session_update', {
           session: activeSession,
@@ -278,15 +347,16 @@ export function createSignal47Server(options = {}) {
         return;
       }
 
+      const myGen = generation;
       if (msg.type === 'dtmf') {
         const result = handleDtmf(activeSession, msg.digit);
-        emitSpeechAndMaybeEnd(result);
+        emitSpeechAndMaybeEnd(result, myGen);
         return;
       }
 
       if (msg.type === 'prompt') {
         const result = await handleVoicePrompt(activeSession, msg.voicePrompt);
-        emitSpeechAndMaybeEnd(result);
+        emitSpeechAndMaybeEnd(result, myGen);
         return;
       }
 
@@ -297,9 +367,20 @@ export function createSignal47Server(options = {}) {
           kind: 'error',
           text: `Twilio Relay Error: ${msg.description || 'Unknown'}`,
         });
+        if (activeSession.transcript.length > 60) {
+          activeSession.transcript = activeSession.transcript.slice(-60);
+        }
         broadcastCockpit('session_update', { session: activeSession });
       }
+    }
+
+    ws.on('message', (raw) => {
+      messageChain = messageChain.then(() => handleRelayFrame(raw)).catch((err) => {
+        console.error('[Signal 47] Relay frame error:', err?.message || err);
+      });
     });
+
+    ws.on('error', () => {});
 
     ws.on('close', () => {
       if (activeSession && activeSession.status === 'active') {

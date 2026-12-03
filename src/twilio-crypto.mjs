@@ -55,10 +55,21 @@ export function verifyTwilioSignature({ authToken, signature, url, params }) {
 export function buildConversationRelayTwiml({
   wsUrl,
   welcomeGreeting,
-  voice = 'Google.en-US-Journey-F',
+  ttsProvider = 'Google',
+  voice = 'en-US-Journey-F',
   language = 'en-US',
   actionUrl = '',
 }) {
+  // Normalize legacy <Say> syntax like "Google.en-US-Journey-F" into ConversationRelay attributes
+  let resolvedProvider = ttsProvider;
+  let resolvedVoice = voice;
+  if (typeof voice === 'string' && voice.includes('.')) {
+    const [pref, ...rest] = voice.split('.');
+    if (pref && rest.length > 0) {
+      resolvedProvider = pref;
+      resolvedVoice = rest.join('.');
+    }
+  }
   const attrs = [
     `url="${escapeXml(wsUrl)}"`,
     `welcomeGreeting="${escapeXml(welcomeGreeting)}"`,
@@ -66,7 +77,8 @@ export function buildConversationRelayTwiml({
     `interruptible="true"`,
     `dtmfDetection="true"`,
     `language="${escapeXml(language)}"`,
-    `voice="${escapeXml(voice)}"`,
+    `ttsProvider="${escapeXml(resolvedProvider)}"`,
+    `voice="${escapeXml(resolvedVoice)}"`,
   ];
   const connectAttrs = actionUrl ? ` action="${escapeXml(actionUrl)}"` : '';
   return [
