@@ -1,24 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import WebSocket from 'ws';
+import { createSession, handleVoicePrompt } from '../src/npc-engine.mjs';
 import { createSignal47Server } from '../src/server.mjs';
 import { computeTwilioSignature, verifyTwilioSignature } from '../src/twilio-crypto.mjs';
 
 async function startTestServer(options = {}) {
-  const { server } = createSignal47Server(options);
+  const { server, sessions } = createSignal47Server({ publicOrigin: 'https://voice.example', ...options });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
   return {
     server,
+    sessions,
     baseHttp: `http://127.0.0.1:${port}`,
     baseWs: `ws://127.0.0.1:${port}`,
     close: () => new Promise((resolve) => server.close(resolve)),
   };
 }
 
-function connectWs(url) {
+function connectWs(url, headers = {}) {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url);
+    const ws = new WebSocket(url, { headers });
     const inbox = [];
     const waiters = [];
 
@@ -86,6 +88,162 @@ function connectWs(url) {
   });
 }
 
+test('Oxygen questions and negative orders preserve the current seal state', async () => {
+  process.env.SIGNAL47_DISABLE_LLM = '1';
+  for (const question of ['How much oxygen have you got left?', 'Check O2 level', 'Do not seal the airlock']) {
+    const session = createSession('air-check');
+    const report = await handleVoicePrompt(session, question);
+    assert.equal(session.breakers.airlockSeal, false);
+    assert.ok(report.text.includes(session.telemetry.oxygenPct + ' percent'));
+    await handleVoicePrompt(session, 'Seal airlock B');
+    assert.equal(session.breakers.airlockSeal, true);
+    const after = await handleVoicePrompt(session, question);
+    assert.match(after.text, /is sealed/);
+  }
+});
+
+test('Partial speech does not consume a turn or issue a command', async () => {
+  process.env.SIGNAL47_DISABLE_LLM = '1';
+  const srv = await startTestServer({ twilioAuthToken: '' });
+  const relay = await connectWs(srv.baseWs + '/ws/conversation-relay');
+  try {
+    relay.send({ type: 'setup', callSid: 'partial-test' });
+    relay.send({ type: 'prompt', voicePrompt: 'wait', last: false });
+    relay.send({ type: 'prompt', voicePrompt: 'wait for', last: false });
+    relay.send({ type: 'prompt', voicePrompt: '  ', last: true });
+    relay.send({ type: 'dtmf', digit: '1' });
+    await relay.collectTurn();
+    assert.equal(srv.sessions.get('partial-test').turnCount, 1);
+    relay.send({ type: 'prompt', voicePrompt: 'What is our status?', last: true });
+    await relay.collectTurn();
+    assert.equal(srv.sessions.get('partial-test').turnCount, 2);
+  } finally {
+    await relay.close();
+    await srv.close();
+  }
+});
+
+function simulateSlowModel(t) {
+  const env = { ...process.env };
+  t.after(() => {
+    for (const key of ['GEMINI_API_KEY', 'SIGNAL47_DISABLE_LLM']) {
+      if (env[key] === undefined) delete process.env[key];
+      else process.env[key] = env[key];
+    }
+  });
+  process.env.GEMINI_API_KEY = 'offline-fixture';
+  process.env.SIGNAL47_DISABLE_LLM = '0';
+  const started = Promise.withResolvers();
+  t.mock.method(globalThis, 'fetch', (_, { signal }) => new Promise((resolve, reject) => {
+    started.resolve(signal);
+    const timer = setTimeout(() => resolve({
+      ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: 'Obsolete radio reply' }] } }] }),
+    }), 600);
+    signal.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
+  }));
+  return started.promise;
+}
+
+test('Disconnect aborts pending speech and leaves no phantom reply', {timeout: 5000}, async t => {
+  const started = simulateSlowModel(t);
+  const srv = await startTestServer({ twilioAuthToken: '' });
+  const relay = await connectWs(srv.baseWs + '/ws/conversation-relay');
+  try {
+    relay.send({ type: 'setup', callSid: 'hangup' });
+    relay.send({ type: 'prompt', voicePrompt: 'What is our status?', last: true });
+    const signal = await started;
+    const aborted = new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+    await relay.close();
+    await aborted;
+    await new Promise(resolve => setImmediate(resolve));
+    const session = srv.sessions.get('hangup');
+    assert.equal(session.status, 'disconnected');
+    assert.equal(session.transcript.some(row => row.kind === 'reply' && row.speaker === 'mara'), false);
+  } finally {
+    await relay.close();
+    await srv.close();
+  }
+});
+
+test('Interruption cancels pending model speech before processing the next key', {timeout: 5000}, async t => {
+  const started = simulateSlowModel(t);
+  const srv = await startTestServer({ twilioAuthToken: '' });
+  const relay = await connectWs(srv.baseWs + '/ws/conversation-relay');
+  try {
+    relay.send({ type: 'setup', callSid: 'slow-model' });
+    relay.send({ type: 'prompt', voicePrompt: 'What is our status?', last: true });
+    const signal = await started;
+    relay.send({ type: 'interrupt', utteranceUntilInterrupt: 'Stand by' });
+    relay.send({ type: 'dtmf', digit: '1' });
+    const turn = await relay.collectTurn();
+    assert.ok(signal.aborted);
+    assert.ok(turn.text.length > 0);
+    assert.doesNotMatch(turn.text, /Obsolete/);
+    const session = srv.sessions.get('slow-model');
+    assert.equal(session.npc.interruptionsCount, 1);
+    const replies = session.transcript.filter(row => row.kind === 'reply' && row.speaker === 'mara');
+    assert.equal(replies.length, 1);
+    assert.equal(session.breakers.coolantLoop, true);
+    assert.equal(replies[0].text, turn.text.trim());
+  } finally {
+    await relay.close();
+    await srv.close();
+  }
+});
+
+test('Phone mode requires a fixed HTTPS origin', () => {
+  for (const publicOrigin of ['', 'http://voice.example', 'https://voice.example/path']) {
+    assert.throws(() => createSignal47Server({ twilioAuthToken: 'fixture-token', publicOrigin }), /PUBLIC_ORIGIN/);
+  }
+});
+
+test('Only signed upgrades for the configured relay are accepted in phone mode', async () => {
+  const token = 'fixture-token';
+  const srv = await startTestServer({ twilioAuthToken: token });
+  const path = '/ws/conversation-relay';
+  const headers = url => ({ 'X-Twilio-Signature': computeTwilioSignature(token, url) });
+  try {
+    for (const h of [{}, headers('https://voice.example/twiml/inbound'),
+      { ...headers('wss://other.example' + path), 'X-Forwarded-Host': 'other.example' }]) {
+      await assert.rejects(connectWs(srv.baseWs + path, h), /403/);
+    }
+    await assert.rejects(connectWs(srv.baseWs + path + '?extra=1', headers('wss://voice.example' + path)), /403/);
+    assert.equal(srv.sessions.size, 0);
+    for (const scheme of ['https:', 'wss:']) {
+      for (const suffix of ['', '/']) {
+        const client = await connectWs(srv.baseWs + path, headers(scheme + '//voice.example' + path + suffix));
+        await client.close();
+      }
+    }
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Phone mode keeps call metadata out of public snapshots and live events', async () => {
+  const srv = await startTestServer({ twilioAuthToken: 'fixture-token' });
+  const cockpit = await connectWs(srv.baseWs + '/ws/cockpit');
+  const relay = await connectWs(srv.baseWs + '/ws/conversation-relay', {
+    'X-Twilio-Signature': computeTwilioSignature('fixture-token', 'wss://voice.example/ws/conversation-relay'),
+  });
+  try {
+    await cockpit.nextFrame();
+    const events = [];
+    cockpit.ws.on('message', data => events.push(data.toString()));
+    relay.send({ type: 'setup', callSid: 'private-test', from: 'private-caller' });
+    relay.send({ type: 'dtmf', digit: '1' });
+    await relay.collectTurn();
+    assert.ok(srv.sessions.has('private-test'));
+    const snapshot = await (await fetch(srv.baseHttp + '/api/sessions')).json();
+    assert.deepEqual(snapshot.sessions, []);
+    assert.equal(events.length, 0);
+  } finally {
+    await relay.close();
+    await cockpit.close();
+    await srv.close();
+  }
+});
+
 test('1. Constant-time X-Twilio-Signature HMAC-SHA1 verification', () => {
   const token = 'test_auth_token_signal47';
   const url = 'https://signal47.example.run.app/twiml/inbound';
@@ -115,7 +273,7 @@ test('2. POST /twiml/inbound returns valid ConversationRelay TwiML & enforces si
     assert.equal(badRes.status, 403);
 
     // Accept valid HMAC-SHA1 signature
-    const sig = computeTwilioSignature(authToken, webhookUrl, bodyParams);
+    const sig = computeTwilioSignature(authToken, 'https://voice.example/twiml/inbound', bodyParams);
     const okRes = await fetch(webhookUrl, {
       method: 'POST',
       headers: {
@@ -127,6 +285,7 @@ test('2. POST /twiml/inbound returns valid ConversationRelay TwiML & enforces si
     assert.equal(okRes.status, 200);
     const xml = await okRes.text();
     assert.match(xml, /<ConversationRelay /);
+    assert.ok(xml.includes('wss://voice.example/ws/conversation-relay'));
     assert.match(xml, /dtmfDetection="true"/);
     assert.match(xml, /interruptible="true"/);
     assert.match(xml, /\/ws\/conversation-relay/);

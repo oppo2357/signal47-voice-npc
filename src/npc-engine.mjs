@@ -383,7 +383,7 @@ export function handleDtmf(session, digitRaw) {
  * Optional BYOK LLM rewriter so live deployments with GEMINI_API_KEY can enrich
  * Commander Mara Vance's phrasing while keeping deterministic physics & endings intact.
  */
-async function maybePolishWithGemini(session, userPrompt, canonicalReply) {
+async function maybePolishWithGemini(session, userPrompt, canonicalReply, signal) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || process.env.SIGNAL47_DISABLE_LLM === '1') {
     return canonicalReply;
@@ -413,7 +413,7 @@ async function maybePolishWithGemini(session, userPrompt, canonicalReply) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(4500),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(4500)]) : AbortSignal.timeout(4500),
     });
     if (!res.ok) return canonicalReply;
     const data = await res.json();
@@ -428,7 +428,7 @@ async function maybePolishWithGemini(session, userPrompt, canonicalReply) {
 /**
  * Main Voice-First NPC turn processor for Twilio ConversationRelay `prompt` frames.
  */
-export async function handleVoicePrompt(session, promptRaw) {
+export async function handleVoicePrompt(session, promptRaw, signal) {
   if (session.status !== 'active') {
     return { text: '', shouldEnd: false, handoffData: null };
   }
@@ -501,7 +501,15 @@ export async function handleVoicePrompt(session, promptRaw) {
   // Spoken commands that mirror physical ship switches or uncover mystery clues
   let canonical = '';
 
-  if (/7\s*4\s*9|seven\s+four\s+nine/.test(lower)) {
+  const asksForOxygen = /\b(?:oxygen|o2|air supply)\b/.test(lower) &&
+    /\b(?:how much|how long|what|status|level|report|remaining|left|reading|check|is my|is our|do we have)\b/.test(lower);
+  const holdSeal = /\b(?:do not|don['’]?t|never|not yet|hold off)\b.*\b(?:seal|close|airlock|breaker 2)\b/.test(lower);
+  const sealOrder = /\b(?:seal|close|shut|engage|activate|fix|stop)\b/.test(lower);
+  if (holdSeal || (asksForOxygen && !sealOrder)) {
+    advanceShipPhysics(session, { lightTick: true });
+    const state = session.breakers.airlockSeal ? 'sealed' : 'still open';
+    canonical = 'Oxygen at ' + session.telemetry.oxygenPct + ' percent. Airlock B is ' + state + '.';
+  } else if (/7\s*4\s*9|seven\s+four\s+nine/.test(lower)) {
     session.breakers.blackboxDecrypted = true;
     addClue(session, 'VALVE_B7_MANUAL_OVERRIDE');
     addClue(session, 'DIRECTOR_KAEL_CIPHER');
@@ -607,7 +615,8 @@ export async function handleVoicePrompt(session, promptRaw) {
     return failure;
   }
 
-  const polished = await maybePolishWithGemini(session, prompt, canonical);
+  const polished = await maybePolishWithGemini(session, prompt, canonical, signal);
+  if (signal?.aborted) return { text: '', shouldEnd: false, handoffData: null };
   const fullText = `${prefix}${polished}`.trim();
   recomputeNpcAffect(session);
 

@@ -1,8 +1,7 @@
 # Signal 47: Orbital Airlock — Twilio ConversationRelay Voice-First NPC
 
 **Live Demo (Cloud Run):** `https://signal47-voice-npc-262249810904.us-central1.run.app`  
-**Twilio Inbound Webhook:** `POST https://signal47-voice-npc-262249810904.us-central1.run.app/twiml/inbound`  
-**ConversationRelay WebSocket:** `wss://signal47-voice-npc-262249810904.us-central1.run.app/ws/conversation-relay`
+The public demo simulates a call. It exposes simulator events to other viewers. Use fictional inputs only and keep real calls on a separate service.
 
 Built for **Twilio Voice AI Hackathon — Track 2: The Voice-First NPC**.
 
@@ -18,7 +17,7 @@ Built for **Twilio Voice AI Hackathon — Track 2: The Voice-First NPC**.
   2. **Ending B — `SABOTAGE_EXPOSED`:** Earn Mara's trust (≥ 65) or key maintenance override `7-4-9` to decrypt the Blackbox Vault, uncovering Director Kael's remote Bulkhead Valve B-7 purge, and broadcast proof to Fleet Oversight.
   3. **Ending C — `SIGNAL_LOST`:** Oxygen reaches 0% or reactor breaches hull containment, triggering Mara's final transmission and blackbox debrief.
 - **Structured `handoffData` + Cryptographic Mission Digest:** Every ending emits a Twilio ConversationRelay `{"type":"end","handoffData":"..."}` frame with a SHA-256 mission verification hash (`S47-...`).
-- **Production Twilio Security & Zero-Key Playability:** Constant-time HMAC-SHA1 `X-Twilio-Signature` validation when `TWILIO_AUTH_TOKEN` is set, optional `GEMINI_API_KEY` dialogue enrichment, and a deterministic zero-key narrative engine so judges can test immediately over PSTN or in-browser.
+- **Phone mode** validates Twilio signatures on HTTP callbacks and relay upgrades. Public cockpit events and session listings are disabled in this mode.
 
 ## Screenshots
 
@@ -40,10 +39,12 @@ Open `http://localhost:8080` to play in the Ground Control Cockpit (supports Web
 
 ## Wiring to a Twilio Phone Number
 
-1. Open your Twilio Phone Number configuration in the Twilio Console.
-2. Under **Voice Configuration → A call comes in**, set Webhook (`HTTP POST`) to:
-   `https://signal47-voice-npc-262249810904.us-central1.run.app/twiml/inbound`
-3. Optional: set `TWILIO_AUTH_TOKEN` on Cloud Run to enforce strict constant-time HMAC-SHA1 signature validation, and `GEMINI_API_KEY` for dynamic Gemini 2.5 Flash prose enrichment.
+1. Deploy a separate service for phone calls. Set `SIGNAL47_PUBLIC_ORIGIN` to its external HTTPS origin, such as `https://voice.example`, without a path or query. Supply `TWILIO_AUTH_TOKEN` through the deployment secret manager. Keep these settings separate from the public simulator.
+2. Check `/api/health` for `strict-hmac-sha1`. Check the model configuration separately. Deterministic fallback alone does not demonstrate a live AI conversation.
+3. In Twilio Console, set the number's incoming voice webhook to HTTP POST at the phone origin followed by `/twiml/inbound`. The returned TwiML targets the same host over WSS at `/ws/conversation-relay`.
+4. Before sharing the number, place a test call with ConversationRelay enabled. Verify speech, interruption, DTMF, the ending and disconnection. Check that the public cockpit receives no caller data. Local tests use synthetic signatures and cannot establish live service compatibility.
+
+See [Twilio request validation](https://www.twilio.com/docs/usage/security) for the WebSocket trailing slash convention.
 
 ## Architecture
 
@@ -51,7 +52,7 @@ Open `http://localhost:8080` to play in the Ground Control Cockpit (supports Web
 - `src/npc-engine.mjs` — Commander Mara Vance state machine, ship physics, barge-in affect, DTMF breaker bus, multi-digit cipher `7-4-9`, 3 endings, and token chunking
 - `src/twilio-crypto.mjs` — Constant-time `X-Twilio-Signature` HMAC-SHA1 validator & ConversationRelay TwiML builder
 - `public/` — Ground Control Cockpit UI with live SVG Orbital Relay 47 schematic, Web Audio DTMF tones, animated radio carrier waveform, and wire frame inspector
-- `tests/signal47.test.mjs` — 5 end-to-end automated tests verifying HMAC-SHA1, TwiML XML, all 3 endings, barge-in reactivity, DTMF cipher, and live cockpit sync
+- `tests/signal47.test.mjs` — local tests for HMAC-SHA1, TwiML XML, all 3 endings, cancellation during model latency, DTMF cipher, and cockpit sync
 
 ## License
 
