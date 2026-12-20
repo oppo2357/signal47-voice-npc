@@ -3,6 +3,13 @@
 **Live Demo (Cloud Run):** `https://signal47-voice-npc-262249810904.us-central1.run.app`  
 The public demo simulates a call. It exposes simulator events to other viewers. Use fictional inputs only and keep real calls on a separate service.
 
+**Review the latest build locally.** The hosted simulator is an earlier build (December 3, 2026). To try the December 21 speech fixes, run `npm ci` and `npm start` from this repository with no Twilio credentials set. Open [the cockpit](http://localhost:8080). No microphone or phone number is needed for this check.
+
+1. Turn off **Voice Audio** and click **Connect Relay Call**.
+2. Press **1 COOLANT**, **2 AIRLOCK**, **3 BEACON**, then **9 THRUSTER**. Wait for Mara to confirm that extraction systems are green.
+3. Type **Do not dock** and press Enter. The call should remain open.
+4. Click **Clear Helios-9 extraction**. Mara confirms the hard dock and the final record shows `RESCUE_EXTRACTION`.
+
 Built for **Twilio Voice AI Hackathon — Track 2: The Voice-First NPC**.
 
 ## Overview
