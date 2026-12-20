@@ -454,11 +454,14 @@ export async function handleVoicePrompt(session, promptRaw, signal) {
   const lower = prompt.toLowerCase();
   const prefix = consumeInterruptPrefix(session);
 
-  // Check explicit endings first when requirements are satisfied
-  const wantsExpose =
-    /(transmit|broadcast|expose|send evidence|fleet oversight|upload blackbox|leak|report kael)/i.test(lower);
-  const wantsExtract =
-    /(extract|dock|rescue|launch tug|evacuate|pull her out|clear to dock|helios)/i.test(lower);
+  // Speech recognition may omit punctuation. A status query or a hold
+  // must not trigger an irreversible handoff, even with all systems ready.
+  const holdEnding = /[?]|\b(?:not|never|don['’]?t|hold|cancel|wait|abort|negative|no|can['’]?t|cannot|stop|delay|stand by)\b/.test(lower)
+    || /^(?:(?:mara|commander|helios-9)[, ]+)?(?:is|are|can|could|what|where|why|how|when|should|do we|did|has|have|would|will)\b/.test(lower.trim());
+  const wantsExpose = !holdEnding &&
+    /\b(?:transmit|broadcast|expose|send (?:the )?evidence|upload (?:the )?blackbox|leak (?:the )?evidence|report kael)\b/.test(lower);
+  const wantsExtract = !holdEnding &&
+    /\b(?:extract|dock|rescue me|rescue her|launch (?:the )?tug|evacuate|pull her out|(?:clear|authorize|begin) (?:helios-9 )?extraction)\b/.test(lower);
 
   if (wantsExpose && session.breakers.blackboxDecrypted) {
     if (!session.breakers.emergencyBeacon) {

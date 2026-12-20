@@ -88,6 +88,18 @@ function connectWs(url, headers = {}) {
   });
 }
 
+test('Ready systems still require an affirmative ending order', async () => {
+  process.env.SIGNAL47_DISABLE_LLM = '1';
+  for (const prompt of ['Do not dock', 'Don’t transmit yet', 'Is Helios ready to dock?',
+    'Stop the oxygen leak', 'Report docking status', 'What did Fleet Oversight say',
+    'Hold off on extraction', 'Never broadcast the evidence', 'Do we have clearance to dock']) {
+    const s = createSession('hold');
+    Object.assign(s.breakers, { coolantLoop: true, airlockSeal: true, emergencyBeacon: true, blackboxDecrypted: true });
+    const reply = await handleVoicePrompt(s, prompt);
+    assert.ok(!reply.shouldEnd, prompt);
+  }
+});
+
 test('Oxygen questions and negative orders preserve the current seal state', async () => {
   process.env.SIGNAL47_DISABLE_LLM = '1';
   for (const question of ['How much oxygen have you got left?', 'Check O2 level', 'Do not seal the airlock']) {
