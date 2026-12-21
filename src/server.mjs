@@ -86,6 +86,11 @@ export function createSignal47Server(options = {}) {
 
   const sessions = new Map();
   const cockpitClients = new Set();
+  // Per-tab capability negotiated as a WebSocket subprotocol, never in a URL.
+  const rooms = new WeakMap();
+  function roomFor(ws) {
+    return !authToken && /^s47-[0-9a-f]{32}$/.test(ws.protocol) ? ws.protocol : null;
+  }
 
   // Periodic TTL sweep to prevent unbounded session Map growth on Cloud Run
   const gcTimer = setInterval(() => {
@@ -98,10 +103,10 @@ export function createSignal47Server(options = {}) {
   }, 60_000);
   gcTimer.unref?.();
 
-  function broadcastCockpit(eventType, payload) {
+  function sendToRoom(room, eventType, payload) {
     // The public spectator UI is for simulator sessions only. Raw relay
     // frames can contain phone numbers, transcripts and call identifiers.
-    if (authToken) return;
+    if (!room || authToken) return;
     const safePayload = { ...payload };
     if (safePayload.session) {
       safePayload.session = sanitizeSessionForBroadcast(safePayload.session);
@@ -112,15 +117,16 @@ export function createSignal47Server(options = {}) {
       ...safePayload,
     });
     for (const client of cockpitClients) {
-      if (client.readyState === 1) {
+      if (roomFor(client) === room && client.readyState === 1) {
         client.send(frame);
       }
     }
   }
 
-  function snapshotSessions() {
-    if (authToken) return [];
+  function snapshotSessions(room) {
+    if (!room || authToken) return [];
     return Array.from(sessions.values())
+      .filter(session => rooms.get(session) === room)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .slice(0, 12)
       .map(sanitizeSessionForBroadcast);
@@ -294,7 +300,7 @@ export function createSignal47Server(options = {}) {
     ws.send(
       JSON.stringify({
         type: 'init',
-        sessions: snapshotSessions(),
+        sessions: snapshotSessions(roomFor(ws)),
         cluesCatalog: CLUE_META,
       })
     );
@@ -303,6 +309,12 @@ export function createSignal47Server(options = {}) {
   });
 
   relayWss.on('connection', (ws) => {
+    const room = roomFor(ws);
+    const broadcastCockpit = (type, payload) => sendToRoom(room, type, payload);
+    function remember(session) {
+      if (room) rooms.set(session, room);
+      sessions.set(room ? Symbol('simulator') : session.callSid, session);
+    }
     let activeSession = null;
     let messageChain = Promise.resolve();
     let speech = new AbortController();
@@ -341,7 +353,7 @@ export function createSignal47Server(options = {}) {
       if (msg.type === 'setup') {
         const sid = msg.callSid || `S47-${Date.now()}`;
         activeSession = createSession(sid, { from: msg.from || 'TWILIO-PSTN' });
-        sessions.set(activeSession.callSid, activeSession);
+        remember(activeSession);
         broadcastCockpit('session_started', {
           session: activeSession,
           wireEvent: { dir: 'in', frame: msg },
@@ -351,7 +363,7 @@ export function createSignal47Server(options = {}) {
 
       if (!activeSession) {
         activeSession = createSession(`S47-AUTO-${Date.now()}`, { from: 'AUTO-ATTACH' });
-        sessions.set(activeSession.callSid, activeSession);
+        remember(activeSession);
       }
 
       broadcastCockpit('wire_frame', {

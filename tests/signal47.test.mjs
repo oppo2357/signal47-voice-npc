@@ -18,9 +18,9 @@ async function startTestServer(options = {}) {
   };
 }
 
-function connectWs(url, headers = {}) {
+function connectWs(url, headers = {}, protocols = []) {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url, { headers });
+    const ws = new WebSocket(url, protocols, { headers });
     const inbox = [];
     const waiters = [];
 
@@ -309,8 +309,9 @@ test('2. POST /twiml/inbound returns valid ConversationRelay TwiML & enforces si
 test('3. Ending A (RESCUE_EXTRACTION): DTMF ship panel 1-2-3-9 + voice dock order + cockpit live sync', async () => {
   process.env.SIGNAL47_DISABLE_LLM = '1';
   const srv = await startTestServer({ twilioAuthToken: '' });
-  const cockpit = await connectWs(`${srv.baseWs}/ws/cockpit`);
-  const relay = await connectWs(`${srv.baseWs}/ws/conversation-relay`);
+  const room = 's47-' + 'a'.repeat(32);
+  const cockpit = await connectWs(srv.baseWs + '/ws/cockpit', {}, room);
+  const relay = await connectWs(srv.baseWs + '/ws/conversation-relay', {}, room);
   try {
     const initFrame = await cockpit.nextFrame();
     assert.equal(initFrame.type, 'init');
@@ -412,6 +413,41 @@ test('5. Ending C (SIGNAL_LOST): Unsealed hypoxia depletion triggers dramatic si
     assert.equal(handoff.telemetry.oxygenPct, 0);
   } finally {
     await relay.close();
+    await srv.close();
+  }
+});
+
+test('simulator: private live events, reconnect history and identical call IDs in separate tabs', async () => {
+  const srv = await startTestServer({ twilioAuthToken: '' });
+  const sockets = [];
+  async function open(path, id) {
+    const conn = await connectWs(srv.baseWs + '/ws/' + path, {}, id ? 's47-' + id.repeat(32) : []);
+    sockets.push(conn);
+    return conn;
+  }
+  try {
+    const a = await open('cockpit', 'a');
+    const b = await open('cockpit', 'b');
+    const guest = await open('cockpit');
+    for (const c of [a,b,guest]) assert.deepEqual((await c.nextFrame()).sessions, []);
+    const first = await open('conversation-relay', 'a');
+    first.send({ type: 'setup', callSid: 'shared-id', from: '1111' });
+    assert.equal((await a.nextFrame()).type, 'session_started');
+    const second = await open('conversation-relay', 'b');
+    second.send({ type: 'setup', callSid: 'shared-id', from: '2222' });
+    const own = await b.nextFrame();
+    assert.equal(own.type, 'session_started');
+    assert.match(own.session.from, /2222$/);
+    const reconnect = await open('cockpit', 'a');
+    const history = (await reconnect.nextFrame()).sessions;
+    assert.equal(history.length, 1);
+    assert.match(history[0].from, /1111$/);
+    const fresh = await open('cockpit', 'c');
+    assert.deepEqual((await fresh.nextFrame()).sessions, []);
+    assert.deepEqual((await (await fetch(srv.baseHttp + '/api/sessions')).json()).sessions, []);
+    await assert.rejects(guest.nextFrame(150), /Timed out/);
+  } finally {
+    await Promise.all(sockets.map(s => s.close()));
     await srv.close();
   }
 });

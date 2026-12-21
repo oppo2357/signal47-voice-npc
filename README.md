@@ -5,6 +5,8 @@ The public demo simulates a call. It exposes simulator events to other viewers. 
 
 **Review the latest build locally.** The hosted simulator is an earlier build (December 3, 2026). To try the December 21 speech fixes, run `npm ci` and `npm start` from this repository with no Twilio credentials set. Open [the cockpit](http://localhost:8080). No microphone or phone number is needed for this check.
 
+In this checkout each page generates a random 128-bit room identifier in memory and supplies it as the WebSocket subprotocol to both simulator connections. A cockpit reconnect in the same page can retrieve that room's history. Reloading creates a fresh room. The public HTTP sessions endpoint returns no conversations. Keep subprotocol headers out of logs and use fictional inputs. Rooms live in one process, so use one local server for both connections. This change is not deployed to the hosted demo.
+
 1. Turn off **Voice Audio** and click **Connect Relay Call**.
 2. Press **1 COOLANT**, **2 AIRLOCK**, **3 BEACON**, then **9 THRUSTER**. Wait for Mara to confirm that extraction systems are green.
 3. Type **Do not dock** and press Enter. The call should remain open.

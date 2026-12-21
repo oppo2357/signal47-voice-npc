@@ -223,9 +223,13 @@ function showEndingModal(handoffData) {
   $('ending-modal').classList.remove('hidden');
 }
 
+// Keep this capability in memory for this page only.
+const simulatorRoom = 's47-' + Array.from(crypto.getRandomValues(new Uint8Array(16)),
+  byte => byte.toString(16).padStart(2, '0')).join('');
+
 function connectCockpitSocket() {
   if (cockpitWs && cockpitWs.readyState <= 1) return;
-  cockpitWs = new WebSocket(wsUrlFor('/ws/cockpit'));
+  cockpitWs = new WebSocket(wsUrlFor('/ws/cockpit'), simulatorRoom);
   cockpitWs.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
     if (msg.cluesCatalog) cluesCatalog = msg.cluesCatalog;
@@ -248,7 +252,7 @@ function startRelayCall() {
     relayWs.close();
   }
   currentCallSid = `S47-${Math.random().toString(16).slice(2, 10).toUpperCase()}`;
-  relayWs = new WebSocket(wsUrlFor('/ws/conversation-relay'));
+  relayWs = new WebSocket(wsUrlFor('/ws/conversation-relay'), simulatorRoom);
   speakingBuffer = '';
 
   relayWs.onopen = () => {
